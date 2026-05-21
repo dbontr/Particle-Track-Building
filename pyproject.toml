@@ -40,7 +40,7 @@ dev = [
   "pytest-cov==5.0.0",
   "black==24.8.0",
   "mypy==1.11.2",
-  "ruff==0.6.9",
+  "ruff==0.15.14",
   "pre-commit==4.0.1",
   "build==1.2.2.post1",
   "twine==6.1.0",
