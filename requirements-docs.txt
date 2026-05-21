@@ -3,4 +3,4 @@
 # Docs tooling
 mkdocs==1.6.1
 mkdocs-material==9.5.39
-mkdocstrings[python]==0.26.2
+mkdocstrings[python]==0.30.1
