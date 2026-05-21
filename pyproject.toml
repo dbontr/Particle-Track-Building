@@ -52,7 +52,7 @@ docs = [
   "mkdocstrings[python]==0.26.2",
 ]
 plot = [
-  "matplotlib==3.8.4",
+  "matplotlib==3.9.4",
 ]
 
 [project.scripts]
