@@ -5,7 +5,20 @@ import numpy as np
 # networkx is imported lazily only if plot_tree=True
 from scipy.spatial import cKDTree
 from trackml_reco.branchers.brancher import Brancher
+from trackml_reco.exceptions import RECOVERABLE_BRANCHER_EXCEPTIONS, SurfacePropagationError
 from trackml_reco.ekf_kernels import kalman_gain  # Cholesky-based, no inverses
+
+
+def _safe_max_1d(values: np.ndarray) -> float:
+    arr = np.asarray(values, dtype=np.float64).ravel()
+    if arr.size == 0:
+        return 0.0
+    m = float(arr[0])
+    for i in range(1, arr.size):
+        v = float(arr[i])
+        if v > m:
+            m = v
+    return m
 
 
 class HelixEKFAStarBrancher(Brancher):
@@ -205,7 +218,7 @@ class HelixEKFAStarBrancher(Brancher):
         try:
             any_layer = next(iter(trees))
             self._dtype = trees[any_layer][1].dtype
-        except Exception:
+        except (StopIteration, KeyError, TypeError, IndexError):
             self._dtype = np.float64
 
     @staticmethod
@@ -428,7 +441,7 @@ class HelixEKFAStarBrancher(Brancher):
             Probabilities. If the sum underflows to zero, returns a uniform
             distribution.
         """
-        m = np.max(w)
+        m = _safe_max_1d(w)
         e = np.exp(w - m)
         s = e.sum()
         return e / s if s > 0 else np.full_like(w, 1.0 / len(w))
@@ -558,7 +571,7 @@ class HelixEKFAStarBrancher(Brancher):
             dt_goal = self._solve_dt_to_surface(x0, self.layer_surfaces[layers[-1]])
             xg, _ = self._substep_predict(x0, P0, dt_goal)
             goal_pos = xg[:3]
-        except Exception:
+        except SurfacePropagationError:
             goal_pos = seed_xyz[2].astype(self._dtype)
 
         # graph (lazy import)
@@ -617,7 +630,7 @@ class HelixEKFAStarBrancher(Brancher):
             # geometric time step
             try:
                 dt = self._solve_dt_to_surface(cur['state'], surf)
-            except Exception:
+            except SurfacePropagationError:
                 continue
 
             # predict with possible sub-steps
@@ -802,9 +815,8 @@ class HelixEKFAStarBrancher(Brancher):
                 d = (xg[:3] - goal_pos).astype(self._dtype, copy=False)
                 # Mahalanobis via solve (no inverse)
                 base = float(d @ np.linalg.solve(Sg, d))
-            except Exception:
+            except RECOVERABLE_BRANCHER_EXCEPTIONS:
                 base = float(np.linalg.norm(state[:3] - goal_pos))
             self._heur_cache[key] = base
         # small bias per remaining layer
         return base + remaining_layers * 0.5 * float(np.trace(self.R))
-

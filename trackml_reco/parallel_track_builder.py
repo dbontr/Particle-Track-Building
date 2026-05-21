@@ -9,8 +9,6 @@ from typing import Dict, List, Type, Tuple, Optional, Any, Sequence, Iterable
 import numpy as np
 import pandas as pd
 import networkx as nx
-import matplotlib.pyplot as plt
-import matplotlib.patches as patches
 
 from trackml_reco.branchers.brancher import Brancher
 from trackml_reco.track_builder import TrackBuilder, TrackCandidate, TrackStatus
@@ -51,11 +49,55 @@ class SharedHitBook:
     - The ledger only stores **winners**; losers need not be recorded.
     """
 
-    __slots__ = ("_best", "_lock")
+    __slots__ = (
+        "_best",
+        "_lock",
+        "_attempts",
+        "_claims_ok",
+        "_claims_rejected",
+        "_lock_wait_ns",
+        "_lock_hold_ns",
+    )
 
     def __init__(self) -> None:
         self._best: Dict[int, Tuple[float, int]] = {}
         self._lock = threading.Lock()
+        self._attempts = 0
+        self._claims_ok = 0
+        self._claims_rejected = 0
+        self._lock_wait_ns = 0
+        self._lock_hold_ns = 0
+
+    @staticmethod
+    def _normalize_hits(hit_ids: Sequence[int]) -> Tuple[int, ...]:
+        """Return deduplicated integer hit ids, preserving first-seen order."""
+        if not hit_ids:
+            return ()
+        out: List[int] = []
+        seen: set[int] = set()
+        for hid in hit_ids:
+            h = int(hid)
+            if h in seen:
+                continue
+            seen.add(h)
+            out.append(h)
+        return tuple(out)
+
+    def likely_conflict(self, hit_ids: Sequence[int], branch_score: float, margin: float) -> bool:
+        """
+        Cheap lock-free precheck for obvious claim conflicts.
+
+        This is intentionally conservative and may return ``False`` in racy cases
+        that still fail under the atomic check in :meth:`try_claim_branch`.
+        """
+        best = self._best
+        threshold = float(branch_score)
+        margin_v = float(margin)
+        for hid in hit_ids:
+            rec = best.get(int(hid))
+            if rec is not None and threshold >= rec[0] - margin_v:
+                return True
+        return False
 
     def snapshot_deny_hits(self, hits: Sequence[int]) -> List[int]:
         r"""
@@ -129,19 +171,43 @@ class SharedHitBook:
         making the operation **atomic**.
         - Complexity: :math:`\mathcal{O}(|\text{hit\_ids}|)`.
         """
-        if not hit_ids:
+        hit_ids_n = self._normalize_hits(hit_ids)
+        if not hit_ids_n:
             return True
+        t_wait0 = time.perf_counter_ns()
         with self._lock:
+            t_acq = time.perf_counter_ns()
+            self._lock_wait_ns += t_acq - t_wait0
+            self._attempts += 1
             # check requirement first
-            for hid in hit_ids:
+            for hid in hit_ids_n:
                 best = self._best.get(hid, (np.inf, -1))[0]
                 if branch_score >= best - margin:
+                    self._claims_rejected += 1
+                    self._lock_hold_ns += time.perf_counter_ns() - t_acq
                     return False
             # commit ownership
             score_owner = (branch_score, owner_track_id)
-            for hid in hit_ids:
+            for hid in hit_ids_n:
                 self._best[hid] = score_owner
+            self._claims_ok += 1
+            self._lock_hold_ns += time.perf_counter_ns() - t_acq
             return True
+
+    def stats(self) -> Dict[str, float]:
+        """Return contention and claim statistics."""
+        attempts = int(self._attempts)
+        ok = int(self._claims_ok)
+        rej = int(self._claims_rejected)
+        return {
+            "attempts": float(attempts),
+            "claims_ok": float(ok),
+            "claims_rejected": float(rej),
+            "success_rate": (float(ok) / float(attempts)) if attempts else 0.0,
+            "avg_lock_wait_us": (self._lock_wait_ns / attempts / 1e3) if attempts else 0.0,
+            "avg_lock_hold_us": (self._lock_hold_ns / attempts / 1e3) if attempts else 0.0,
+            "owned_hits": float(len(self._best)),
+        }
 
 
 class CollaborativeParallelTrackBuilder(TrackBuilder):
@@ -226,7 +292,9 @@ class CollaborativeParallelTrackBuilder(TrackBuilder):
         self.show_truth = bool(show_truth)
         self.record_graph = bool(record_graph)
 
-        self.graph = nx.DiGraph() if self.record_graph else nx.DiGraph()  # kept for API compatibility
+        self.graph = (
+            nx.DiGraph() if self.record_graph else nx.DiGraph()
+        )  # kept for API compatibility
         self._measured_traj: Dict[int, np.ndarray] = {}
 
         # shared score book
@@ -301,7 +369,14 @@ class CollaborativeParallelTrackBuilder(TrackBuilder):
             for f in as_completed(futures):
                 try:
                     f.result()
-                except Exception as e:
+                except (
+                    RuntimeError,
+                    ValueError,
+                    ArithmeticError,
+                    TypeError,
+                    KeyError,
+                    IndexError,
+                ) as e:
                     logger.exception("Seed task failed: %s", e)
 
         # plotting is optional and never triggered unless enabled
@@ -311,6 +386,10 @@ class CollaborativeParallelTrackBuilder(TrackBuilder):
                 show_truth=self.show_truth,
             )
         return self.completed_tracks
+
+    def get_parallel_statistics(self) -> Dict[str, float]:
+        """Return shared hit-book contention and claim statistics."""
+        return self._book.stats()
 
     def _process_seed_group_parallel(
         self,
@@ -363,7 +442,12 @@ class CollaborativeParallelTrackBuilder(TrackBuilder):
         candidate_layer_hits = self._hits_on_layers_fast(future_layers)
         deny_claimed = set(self._book.snapshot_deny_hits(candidate_layer_hits))
         deny_assigned = self.hit_pool._assigned_hits  # set[int], read-only here
-        deny_hits = list(deny_claimed.union(deny_assigned))
+        if deny_claimed:
+            deny_hits: Optional[Sequence[int]] = deny_claimed.union(deny_assigned)
+        elif deny_assigned:
+            deny_hits = set(deny_assigned)
+        else:
+            deny_hits = None
 
         # brancher run
         try:
@@ -371,9 +455,7 @@ class CollaborativeParallelTrackBuilder(TrackBuilder):
                 seed_xyz, future_layers, t, plot_tree=self.record_graph, deny_hits=deny_hits
             )
         except TypeError:
-            branches, G = brancher.run(
-                seed_xyz, future_layers, t, plot_tree=self.record_graph
-            )
+            branches, G = brancher.run(seed_xyz, future_layers, t, plot_tree=self.record_graph)
 
         if self.record_graph and isinstance(G, nx.DiGraph) and G.number_of_edges() > 0:
             self._merge_brancher_graph(G)
@@ -393,28 +475,32 @@ class CollaborativeParallelTrackBuilder(TrackBuilder):
                 logger.info("[pid=%s] time budget exceeded; committed=%d", pid, committed)
                 break
 
-            hit_ids = list(map(int, br.get("hit_ids", ())))
+            hit_ids = tuple(int(h) for h in br.get("hit_ids", ()))
             if not hit_ids:
                 continue
 
             score = float(br.get("score", np.inf))
             tentative_id = self.next_track_id  # optimistic id used for claim ownership
 
+            # Lock-free precheck to avoid contending on obviously losing branches.
+            if self._book.likely_conflict(hit_ids, score, self.claim_margin):
+                continue
             if not self._book.try_claim_branch(hit_ids, score, self.claim_margin, tentative_id):
                 continue  # lost the claim
 
             # claim succeeded → commit
+            hit_ids_list = list(hit_ids)
             track = TrackCandidate(
                 id=tentative_id,
                 particle_id=pid,
                 trajectory=br.get("traj", []),
-                hit_ids=hit_ids,
+                hit_ids=hit_ids_list,
                 state=br.get("state", None),
                 covariance=br.get("cov", None),
                 score=score,
                 status=(
                     TrackStatus.COMPLETED
-                    if len(hit_ids) == len(future_layers)
+                    if len(hit_ids_list) == len(future_layers)
                     else TrackStatus.ACTIVE
                 ),
             )
@@ -574,6 +660,14 @@ class CollaborativeParallelTrackBuilder(TrackBuilder):
         This function is only called when plotting is explicitly enabled; it imports
         and uses :mod:`matplotlib` locally to avoid incurring GUI overhead otherwise.
         """
+        try:
+            import matplotlib.patches as patches
+            import matplotlib.pyplot as plt
+        except Exception as exc:  # pragma: no cover
+            raise RuntimeError(
+                "Plotting requested but matplotlib is unavailable. Install plotting extras."
+            ) from exc
+
         hits_df = self.hit_pool.hits
 
         # Bulk precomputation
@@ -616,9 +710,11 @@ class CollaborativeParallelTrackBuilder(TrackBuilder):
             ax.add_patch(rect)
 
         # legend stubs
-        meas_handle, = ax.plot([], [], "-o", linewidth=1.1, label="measured hits", markersize=3)
-        pred_with_hits_handle, = ax.plot([], [], ":", linewidth=0.9, label="filtered (with hits)")
-        pred_no_hits_handle, = ax.plot([], [], "--o", linewidth=1.0, label="filtered (no hits)", markersize=3)
+        (meas_handle,) = ax.plot([], [], "-o", linewidth=1.1, label="measured hits", markersize=3)
+        (pred_with_hits_handle,) = ax.plot([], [], ":", linewidth=0.9, label="filtered (with hits)")
+        (pred_no_hits_handle,) = ax.plot(
+            [], [], "--o", linewidth=1.0, label="filtered (no hits)", markersize=3
+        )
         truth_handle = None
 
         if show_truth and getattr(self.hit_pool, "pt_cut_hits", None) is not None:
@@ -630,7 +726,9 @@ class CollaborativeParallelTrackBuilder(TrackBuilder):
                 zt = grp["z"].to_numpy(dtype=np.float64, copy=False)
                 rt = np.sqrt(xt * xt + yt * yt)
                 if first:
-                    truth_handle, = ax.plot(zt, rt, "--k", linewidth=1.0, alpha=0.6, label="truth")
+                    (truth_handle,) = ax.plot(
+                        zt, rt, "--k", linewidth=1.0, alpha=0.6, label="truth"
+                    )
                     first = False
                 else:
                     ax.plot(zt, rt, "--k", linewidth=1.0, alpha=0.6)

@@ -5,6 +5,7 @@ from scipy.optimize import linear_sum_assignment
 import networkx as nx
 
 from trackml_reco.branchers.brancher import Brancher
+from trackml_reco.exceptions import SurfacePropagationError
 
 
 class HelixEKFHungarianBrancher(Brancher):
@@ -114,28 +115,39 @@ class HelixEKFHungarianBrancher(Brancher):
     """
 
     __slots__ = (
-        "layer_surfaces", "beam_size", "step_candidates",
-        "gate_multiplier", "gate_tighten", "build_graph",
-        "state_dim", "_H", "_I", "_dtype"
+        "layer_surfaces",
+        "beam_size",
+        "step_candidates",
+        "gate_multiplier",
+        "gate_tighten",
+        "build_graph",
+        "state_dim",
+        "_H",
+        "_I",
+        "_dtype",
     )
 
-    def __init__(self,
-                 trees: Dict[Tuple[int, int], Tuple[cKDTree, np.ndarray, np.ndarray]],
-                 layer_surfaces: Dict[Tuple[int, int], dict],
-                 noise_std: float = 2.0,
-                 B_z: float = 0.002,
-                 max_cands: int = 20,
-                 beam_size: int = 4,
-                 step_candidates: int = 6,
-                 gate_multiplier: float = 3.0,
-                 gate_tighten: float = 0.15,
-                 build_graph: bool = False) -> None:
-        super().__init__(trees=trees,
-                         layers=list(layer_surfaces.keys()),
-                         noise_std=noise_std,
-                         B_z=B_z,
-                         max_cands=max_cands,
-                         step_candidates=step_candidates)
+    def __init__(
+        self,
+        trees: Dict[Tuple[int, int], Tuple[cKDTree, np.ndarray, np.ndarray]],
+        layer_surfaces: Dict[Tuple[int, int], dict],
+        noise_std: float = 2.0,
+        B_z: float = 0.002,
+        max_cands: int = 20,
+        beam_size: int = 4,
+        step_candidates: int = 6,
+        gate_multiplier: float = 3.0,
+        gate_tighten: float = 0.15,
+        build_graph: bool = False,
+    ) -> None:
+        super().__init__(
+            trees=trees,
+            layers=list(layer_surfaces.keys()),
+            noise_std=noise_std,
+            B_z=B_z,
+            max_cands=max_cands,
+            step_candidates=step_candidates,
+        )
 
         self.layer_surfaces = layer_surfaces
         self.beam_size = int(beam_size)
@@ -145,24 +157,25 @@ class HelixEKFHungarianBrancher(Brancher):
         self.build_graph = bool(build_graph)
 
         self.state_dim = 7
-        self._H = self.H_jac(None)                 # constant 3x7 extractor
+        self._H = self.H_jac(None)  # constant 3x7 extractor
         self._I = np.eye(self.state_dim)
 
         # Choose a consistent dtype from any bank; fall back to float64
         try:
             any_layer = next(iter(trees))
             self._dtype = trees[any_layer][1].dtype
-        except Exception:
+        except (StopIteration, KeyError, TypeError, IndexError):
             self._dtype = np.float64
 
-    def run(self,
-            seed_xyz: np.ndarray,
-            layers: List[Tuple[int, int]],
-            t: Optional[np.ndarray],
-            plot_tree: bool = False,
-            *,
-            deny_hits: Optional[Sequence[int]] = None
-            ) -> Tuple[List[Dict[str, Any]], nx.DiGraph]:
+    def run(
+        self,
+        seed_xyz: np.ndarray,
+        layers: List[Tuple[int, int]],
+        t: Optional[np.ndarray],
+        plot_tree: bool = False,
+        *,
+        deny_hits: Optional[Sequence[int]] = None,
+    ) -> Tuple[List[Dict[str, Any]], nx.DiGraph]:
         r"""
         Execute beam search with **per-layer global assignment** and EKF updates.
 
@@ -245,8 +258,8 @@ class HelixEKFHungarianBrancher(Brancher):
                 "state": state.copy(),
                 "cov": cov.copy(),
                 "traj": [seed_xyz[0], seed_xyz[1], seed_xyz[2]],
-                "hit_ids": [],           # type: List[int]
-                "score": 0.0
+                "hit_ids": [],
+                "score": 0.0,
             }
 
         beam: List[Dict[str, Any]] = [_new_hypo(x0, P0)]
@@ -266,10 +279,11 @@ class HelixEKFHungarianBrancher(Brancher):
             union_pts_list: List[np.ndarray] = []
 
             for h in beam:
-                st = h["state"]; cv = h["cov"]
+                st = h["state"]
+                cv = h["cov"]
                 try:
                     dt = self._solve_dt_to_surface(st, self.layer_surfaces[layer], dt_init=dt0)
-                except Exception:
+                except SurfacePropagationError:
                     # Drop this hypothesis if it can't intersect this surface
                     continue
 
@@ -278,12 +292,14 @@ class HelixEKFHungarianBrancher(Brancher):
 
                 # Top-K candidates via base helper (gating + vec χ² internally)
                 pts_k, ids_k, chi2_k = self._layer_topk_candidates(
-                    x_pred, S, layer,
+                    x_pred,
+                    S,
+                    layer,
                     k=max(1, min(self.step_candidates, 64)),
                     depth_frac=depth_frac,
                     gate_mul=self.gate_multiplier,
                     gate_tighten=self.gate_tighten,
-                    deny_hits=deny_arr
+                    deny_hits=deny_arr,
                 )
                 if ids_k.size == 0:
                     continue
@@ -293,15 +309,17 @@ class HelixEKFHungarianBrancher(Brancher):
                 if getattr(self, "_apply_deny", None) is not None and self._deny:
                     pts_k, ids_k, chi2_k = self._apply_deny(pts_k, ids_k, chi2_k)
 
-                per_track.append({
-                    "x_pred": x_pred,
-                    "P_pred": P_pred,
-                    "S": S,
-                    "pts": pts_k.astype(self._dtype, copy=False),
-                    "ids": ids_k.astype(int, copy=False),
-                    "chi2": chi2_k.astype(self._dtype, copy=False),
-                    "hypo": h
-                })
+                per_track.append(
+                    {
+                        "x_pred": x_pred,
+                        "P_pred": P_pred,
+                        "S": S,
+                        "pts": pts_k.astype(self._dtype, copy=False),
+                        "ids": ids_k.astype(int, copy=False),
+                        "chi2": chi2_k.astype(self._dtype, copy=False),
+                        "hypo": h,
+                    }
+                )
 
                 # Accumulate for union set
                 union_pts_list.append(pts_k)
@@ -319,8 +337,10 @@ class HelixEKFHungarianBrancher(Brancher):
             else:
                 all_pts = np.concatenate(union_pts_list, axis=0)
 
-            union_ids, first_idx = np.unique(np.asarray(union_ids_list, dtype=int), return_index=True)
-            union_pts = all_pts[first_idx]                        # representative positions
+            union_ids, first_idx = np.unique(
+                np.asarray(union_ids_list, dtype=int), return_index=True
+            )
+            union_pts = all_pts[first_idx]  # representative positions
             M = union_ids.size
             T = len(per_track)
 
@@ -334,7 +354,9 @@ class HelixEKFHungarianBrancher(Brancher):
                 # Map this row's ids into union cols, then place χ²
                 if row["ids"].size == 0:
                     continue
-                cols = np.fromiter((id2col[int(h)] for h in row["ids"]), dtype=int, count=row["ids"].size)
+                cols = np.fromiter(
+                    (id2col[int(h)] for h in row["ids"]), dtype=int, count=row["ids"].size
+                )
                 C[r, cols] = row["chi2"]
 
             # --- Hungarian assignment (rectangular OK)
@@ -344,12 +366,12 @@ class HelixEKFHungarianBrancher(Brancher):
             new_beam: List[Dict[str, Any]] = []
             for r, c in zip(row_ind, col_ind):
                 cost = float(C[r, c])
-                if cost >= BIG * 0.5:         # invalid / out-of-gate pairing → drop
+                if cost >= BIG * 0.5:  # invalid / out-of-gate pairing → drop
                     continue
 
                 row = per_track[r]
                 hid = int(union_ids[c])
-                z = union_pts[c]              # measurement (3,)
+                z = union_pts[c]  # measurement (3,)
 
                 # EKF update (fast, Cholesky-based gain)
                 x_upd, P_upd = self._ekf_update_meas(row["x_pred"], row["P_pred"], z, H, row["S"])
@@ -360,7 +382,7 @@ class HelixEKFHungarianBrancher(Brancher):
                     "cov": P_upd,
                     "traj": old["traj"] + [z],
                     "hit_ids": old["hit_ids"] + [hid],
-                    "score": old["score"] + cost
+                    "score": old["score"] + cost,
                 }
                 new_beam.append(nh)
 
@@ -372,7 +394,7 @@ class HelixEKFHungarianBrancher(Brancher):
 
             # Global beam prune by cumulative score
             new_beam.sort(key=lambda h: h["score"])
-            beam = new_beam[:self.beam_size]
+            beam = new_beam[: self.beam_size]
 
         if not beam:
             return [], G
@@ -383,6 +405,6 @@ class HelixEKFHungarianBrancher(Brancher):
             "hit_ids": best["hit_ids"],
             "state": best["state"],
             "cov": best["cov"],
-            "score": float(best["score"])
+            "score": float(best["score"]),
         }
         return [out], G

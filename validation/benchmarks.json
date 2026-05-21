@@ -1,0 +1,78 @@
+{
+  "benchmarks": [
+    {
+      "name": "easy_dense",
+      "description": "Low-noise dense candidate banks with short horizon.",
+      "n_layers": 4,
+      "cands_per_layer": 6,
+      "noise_sigma": 0.01,
+      "clutter_sigma": 0.06,
+      "seed": 7,
+      "tol": 0.05,
+      "expected_ranges": {
+        "mse": {
+          "min": 0.0,
+          "max": 0.02
+        },
+        "recall": {
+          "min": 50.0,
+          "max": 100.0
+        },
+        "precision": {
+          "min": 50.0,
+          "max": 100.0
+        }
+      }
+    },
+    {
+      "name": "medium_noisy",
+      "description": "Moderate noise and clutter with longer horizon.",
+      "n_layers": 5,
+      "cands_per_layer": 8,
+      "noise_sigma": 0.02,
+      "clutter_sigma": 0.12,
+      "seed": 17,
+      "tol": 0.07,
+      "expected_ranges": {
+        "mse": {
+          "min": 0.0,
+          "max": 0.05
+        },
+        "recall": {
+          "min": 30.0,
+          "max": 100.0
+        },
+        "precision": {
+          "min": 30.0,
+          "max": 100.0
+        }
+      }
+    },
+    {
+      "name": "sparse_hard",
+      "description": "Sparse layer candidates with heavier clutter.",
+      "n_layers": 6,
+      "cands_per_layer": 5,
+      "noise_sigma": 0.03,
+      "clutter_sigma": 0.2,
+      "seed": 29,
+      "tol": 0.08,
+      "expected_ranges": {
+        "mse": {
+          "min": 0.0,
+          "max": 0.1
+        },
+        "recall": {
+          "min": 20.0,
+          "max": 100.0
+        },
+        "precision": {
+          "min": 20.0,
+          "max": 100.0
+        }
+      }
+    }
+  ],
+  "sensitivity_reference": "medium_noisy"
+}
+

@@ -1,0 +1,19 @@
+[run]
+branch = True
+source =
+    trackml_reco.ekf_kernels
+    trackml_reco.config.io
+    trackml_reco.config.models
+    trackml_reco.config.registry
+    trackml_reco.app.cli
+    trackml_reco.app.events
+    trackml_reco.branchers.base
+    trackml_reco.branchers.ekf_math
+    trackml_reco.branchers.gating
+    trackml_reco.branchers.geometry
+    trackml_reco.branchers.template_brancher
+
+[report]
+show_missing = True
+skip_covered = True
+fail_under = 60

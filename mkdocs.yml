@@ -1,0 +1,38 @@
+site_name: Particle Track Building
+site_description: TrackML reconstruction toolkit with EKF and meta-heuristic branchers
+site_url: https://example.com/particle-track-building
+repo_name: dbont/Particle-Track-Building
+repo_url: https://github.com/dbont/Particle-Track-Building
+
+theme:
+  name: material
+
+markdown_extensions:
+  - admonition
+  - toc:
+      permalink: true
+
+plugins:
+  - search
+  - mkdocstrings:
+      handlers:
+        python:
+          paths:
+            - .
+          options:
+            show_root_heading: true
+            show_source: false
+            heading_level: 2
+
+nav:
+  - Home: index.md
+  - Architecture: architecture.md
+  - Accuracy Validation: accuracy.md
+  - Performance: performance.md
+  - Reproducibility: reproducibility.md
+  - Config Migrations: config-migrations.md
+  - Brancher Extension: brancher-extension.md
+  - API Surface: api-surface.md
+  - API Reference: api-reference.md
+  - Release Checklist: release-checklist.md
+  - Logging Policy: logging-policy.md

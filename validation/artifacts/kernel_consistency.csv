@@ -1,0 +1,2 @@
+trials,numba_enabled,max_abs_diff_chi2,max_abs_diff_gain,passed
+20,True,3.410605131648481e-13,2.2737367544323206e-13,True

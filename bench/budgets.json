@@ -1,0 +1,17 @@
+{
+  "micro_budgets_ms": {
+    "gating_topk_ms": 0.6,
+    "seed_build_ms": 220.0,
+    "metrics_ms": 1.5
+  },
+  "branch_budgets_ms": {
+    "ekf": 20.0,
+    "astar": 15.0,
+    "aco": 40.0,
+    "pso": 70.0,
+    "sa": 25.0,
+    "ga": 90.0,
+    "hungarian": 8.0
+  },
+  "parallel_contention_ms": 10.0
+}

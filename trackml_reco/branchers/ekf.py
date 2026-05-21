@@ -5,6 +5,7 @@ import networkx as nx
 from scipy.spatial import cKDTree
 
 from trackml_reco.branchers.brancher import Brancher
+from trackml_reco.exceptions import SurfacePropagationError
 from trackml_reco.ekf_kernels import kalman_gain
 
 
@@ -113,49 +114,61 @@ class HelixEKFBrancher(Brancher):
     """
 
     __slots__ = (
-        "layer_surfaces", "num_branches", "survive_top", "step_candidates",
-        "gate_multiplier", "gate_tighten", "build_graph",
-        "_I", "_H", "_rng", "_dtype"
+        "layer_surfaces",
+        "num_branches",
+        "survive_top",
+        "step_candidates",
+        "gate_multiplier",
+        "gate_tighten",
+        "build_graph",
+        "_I",
+        "_H",
+        "_rng",
+        "_dtype",
     )
 
-    def __init__(self,
-                 trees: Dict[Tuple[int, int], Tuple[cKDTree, np.ndarray, np.ndarray]],
-                 layer_surfaces: Dict[Tuple[int, int], dict],
-                 noise_std: float = 2.0,
-                 B_z: float = 0.002,
-                 num_branches: int = 30,
-                 survive_top: int = 12,
-                 max_cands: int = 10,
-                 step_candidates: int = 5,
-                 gate_multiplier: float = 3.0,
-                 gate_tighten: float = 0.15,
-                 build_graph: bool = False) -> None:
+    def __init__(
+        self,
+        trees: Dict[Tuple[int, int], Tuple[cKDTree, np.ndarray, np.ndarray]],
+        layer_surfaces: Dict[Tuple[int, int], dict],
+        noise_std: float = 2.0,
+        B_z: float = 0.002,
+        num_branches: int = 30,
+        survive_top: int = 12,
+        max_cands: int = 10,
+        step_candidates: int = 5,
+        gate_multiplier: float = 3.0,
+        gate_tighten: float = 0.15,
+        build_graph: bool = False,
+    ) -> None:
 
-        super().__init__(trees=trees,
-                         layers=list(layer_surfaces.keys()),
-                         noise_std=noise_std,
-                         B_z=B_z,
-                         max_cands=max_cands,
-                         step_candidates=step_candidates)
+        super().__init__(
+            trees=trees,
+            layers=list(layer_surfaces.keys()),
+            noise_std=noise_std,
+            B_z=B_z,
+            max_cands=max_cands,
+            step_candidates=step_candidates,
+        )
 
         self.layer_surfaces = layer_surfaces
-        self.num_branches   = int(num_branches)
-        self.survive_top    = int(survive_top)
+        self.num_branches = int(num_branches)
+        self.survive_top = int(survive_top)
         self.step_candidates = int(step_candidates)
         self.gate_multiplier = float(gate_multiplier)
-        self.gate_tighten     = float(gate_tighten)
-        self.build_graph      = bool(build_graph)
+        self.gate_tighten = float(gate_tighten)
+        self.build_graph = bool(build_graph)
 
         self.state_dim = 7
         self._I = np.eye(self.state_dim)
-        self._H = self.H_jac(None)               # constant 3x7 extractor
+        self._H = self.H_jac(None)  # constant 3x7 extractor
         self._rng = np.random.default_rng()
 
         # pick a consistent float dtype (from any layer's points if available)
         try:
             any_layer = next(iter(trees))
             self._dtype = trees[any_layer][1].dtype
-        except Exception:
+        except (StopIteration, KeyError, TypeError, IndexError):
             self._dtype = np.float64
 
     def _gate_radius_depth(self, S: np.ndarray, depth_frac: float) -> float:
@@ -187,14 +200,15 @@ class HelixEKFBrancher(Brancher):
         base = self.gate_multiplier * float(np.sqrt(max(1e-12, np.trace(S) / 3.0)))
         return base * max(0.5, 1.0 - self.gate_tighten * depth_frac)
 
-    def run(self,
-            seed_xyz: np.ndarray,
-            layers: List[Tuple[int, int]],
-            t: Optional[np.ndarray],
-            plot_tree: bool = False,
-            *,
-            deny_hits: Optional[Sequence[int]] = None
-            ) -> Tuple[List[Dict[str, Any]], nx.DiGraph]:
+    def run(
+        self,
+        seed_xyz: np.ndarray,
+        layers: List[Tuple[int, int]],
+        t: Optional[np.ndarray],
+        plot_tree: bool = False,
+        *,
+        deny_hits: Optional[Sequence[int]] = None,
+    ) -> Tuple[List[Dict[str, Any]], nx.DiGraph]:
         r"""
         Execute beam search with EKF propagation and χ²-based scoring.
 
@@ -279,18 +293,30 @@ class HelixEKFBrancher(Brancher):
         # ----- seed state from 3 seed hits -----
         dt0 = float((t[1] - t[0]) if (t is not None and len(t) >= 2) else 1.0)
         v0, k0 = self._estimate_seed_helix(seed_xyz.astype(self._dtype), dt0, self.B_z)
-        x0 = np.hstack([seed_xyz[2].astype(self._dtype), v0.astype(self._dtype), np.array([k0], dtype=self._dtype)])
+        x0 = np.hstack(
+            [
+                seed_xyz[2].astype(self._dtype),
+                v0.astype(self._dtype),
+                np.array([k0], dtype=self._dtype),
+            ]
+        )
         P0 = np.eye(self.state_dim, dtype=self._dtype) * 0.1
 
-        branches: List[Dict[str, Any]] = [{
-            'id': 0,
-            'parent': None,
-            'traj': [seed_xyz[0].astype(self._dtype), seed_xyz[1].astype(self._dtype), seed_xyz[2].astype(self._dtype)],
-            'state': x0,
-            'cov': P0,
-            'score': 0.0,
-            'hit_ids': []
-        }]
+        branches: List[Dict[str, Any]] = [
+            {
+                "id": 0,
+                "parent": None,
+                "traj": [
+                    seed_xyz[0].astype(self._dtype),
+                    seed_xyz[1].astype(self._dtype),
+                    seed_xyz[2].astype(self._dtype),
+                ],
+                "state": x0,
+                "cov": P0,
+                "score": 0.0,
+                "hit_ids": [],
+            }
+        ]
 
         next_id = 1
         N = len(layers)
@@ -298,18 +324,23 @@ class HelixEKFBrancher(Brancher):
         for i, layer in enumerate(layers):
             depth_frac = (i + 1) / max(1, N)
             expanded: List[Dict[str, Any]] = []
+            expanded_append = expanded.append
 
             # Tighten gates as we go deeper
             gate_mul = self.gate_multiplier * max(0.5, 1.0 - self.gate_tighten * depth_frac)
 
             for br in branches:
-                st = br['state']
-                cv = br['cov']
+                st = br["state"]
+                cv = br["cov"]
+                parent_id = br["id"]
+                parent_traj = br["traj"]
+                parent_hit_ids = br["hit_ids"]
+                parent_score = float(br["score"])
 
                 # 1) Predict to the layer surface (fast base EKF predict)
                 try:
                     dt = self._solve_dt_to_surface(st, self.layer_surfaces[layer])
-                except Exception:
+                except SurfacePropagationError:
                     continue
 
                 # Use base helper with fast kernels & caching
@@ -318,52 +349,55 @@ class HelixEKFBrancher(Brancher):
                 # 2) Gated candidates + χ² (already vectorized & sorted top-k inside)
                 #    We ask for up to `step_candidates` best by χ² after gate.
                 pts, ids, chi2 = self._layer_topk_candidates(
-                    x_pred, S, layer,
+                    x_pred,
+                    S,
+                    layer,
                     k=max(1, min(self.step_candidates, 32)),
                     depth_frac=depth_frac,
                     gate_mul=gate_mul,
                     gate_tighten=self.gate_tighten,
-                    deny_hits=deny
+                    deny_hits=deny,
                 )
                 if ids.size == 0:
                     continue
 
                 # 3) EKF update for all candidates with ONE gain
                 #    K = kalman_gain(P_pred, H, S)  (stable via Cholesky)
-                K = kalman_gain(P_pred, H, S).astype(self._dtype)          # (7,3)
+                K = kalman_gain(P_pred, H, S).astype(self._dtype)  # (7,3)
                 KH = K @ H
-                I_KH = (self._I - KH)
-                P_upd_shared = I_KH @ P_pred                                # shared for all candidates
+                I_KH = self._I - KH
+                P_upd_shared = I_KH @ P_pred  # shared for all candidates
 
-                diff = (pts - x_pred[:3]).astype(self._dtype, copy=False)   # (m,3)
-                x_upds = x_pred + diff @ K.T                                # (m,7)
+                diff = (pts - x_pred[:3]).astype(self._dtype, copy=False)  # (m,3)
+                x_upds = diff @ K.T  # (m,7)
+                x_upds += x_pred
 
                 # 4) Expand children (use χ² as score; optional deny penalties already baked in if used)
                 m = ids.size
                 # Global add (keep Python loop to avoid large object creation; m ≤ step_candidates)
                 for j in range(m):
-                    z   = pts[j]
-                    hid = int(ids[j])
-                    c   = float(chi2[j])
-
-                    node_id = next_id; next_id += 1
-                    child = {
-                        'id': node_id,
-                        'parent': br['id'],
-                        'traj': br['traj'] + [z],
-                        'state': x_upds[j],
-                        'cov': P_upd_shared,                 # same for all j
-                        'score': br['score'] + c,
-                        'hit_ids': br['hit_ids'] + [hid]
-                    }
-                    expanded.append(child)
+                    node_id = next_id
+                    next_id += 1
+                    expanded_append(
+                        {
+                            "id": node_id,
+                            "parent": parent_id,
+                            "traj": parent_traj + [pts[j]],
+                            "state": x_upds[j],
+                            "cov": P_upd_shared,  # same for all children
+                            "score": parent_score + float(chi2[j]),
+                            "hit_ids": parent_hit_ids + [int(ids[j])],
+                        }
+                    )
 
             if not expanded:
                 break
 
             # 5) Beam prune: keep `survive_top` elites; sample remainder uniformly (diversity)
             #    (Work with indices to minimize Python attr access.)
-            scores = np.fromiter((b['score'] for b in expanded), dtype=self._dtype, count=len(expanded))
+            scores = np.fromiter(
+                (b["score"] for b in expanded), dtype=self._dtype, count=len(expanded)
+            )
             # elites
             k_elite = min(self.survive_top, len(expanded))
             elite_idx = np.argpartition(scores, k_elite - 1)[:k_elite]
@@ -375,7 +409,9 @@ class HelixEKFBrancher(Brancher):
             # fill remaining slots via random pick among the rest (without replacement)
             need = max(0, self.num_branches - len(survivors))
             if need > 0 and len(expanded) > k_elite:
-                rest_idx_pool = np.setdiff1d(np.arange(len(expanded)), elite_idx, assume_unique=False)
+                rest_mask = np.ones(len(expanded), dtype=bool)
+                rest_mask[elite_idx] = False
+                rest_idx_pool = np.flatnonzero(rest_mask)
                 if need < rest_idx_pool.size:
                     pick = self._rng.choice(rest_idx_pool, size=need, replace=False)
                 else:
@@ -387,10 +423,10 @@ class HelixEKFBrancher(Brancher):
             # 6) Optional: add only *survivor* edges to keep graph sparse
             if do_graph:
                 for b in branches:
-                    if b['parent'] is not None:
+                    if b["parent"] is not None:
                         # parent node coordinate = last coord of its traj before this z
-                        G.add_edge(b['parent'], b['id'], cost=float(b['score']))
+                        G.add_edge(b["parent"], b["id"], cost=float(b["score"]))
 
         # Final ordering by score
-        branches.sort(key=lambda b: b['score'])
-        return branches[:self.num_branches], G
+        branches.sort(key=lambda b: b["score"])
+        return branches[: self.num_branches], G

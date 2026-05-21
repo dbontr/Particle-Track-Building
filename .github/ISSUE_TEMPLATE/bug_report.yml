@@ -1,0 +1,50 @@
+name: Bug Report
+description: Report an incorrect behavior, error, or crash
+title: "[Bug]: "
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please include enough information to reproduce the issue locally.
+
+  - type: textarea
+    id: summary
+    attributes:
+      label: Summary
+      description: What happened and what did you expect?
+      placeholder: Describe the bug clearly.
+    validations:
+      required: true
+
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Reproduction Steps
+      description: Include exact commands and config used.
+      placeholder: |
+        1. Run ...
+        2. Execute ...
+        3. Observe ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs / Traceback
+      description: Paste stack traces or error logs.
+      render: shell
+
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: Python version, OS, commit SHA, and brancher used.
+      placeholder: |
+        Python: 3.11
+        OS: ubuntu-latest
+        Commit: <sha>
+        Brancher: ekf
+    validations:
+      required: true

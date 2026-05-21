@@ -5,6 +5,19 @@ from scipy.spatial import cKDTree
 from concurrent.futures import ThreadPoolExecutor
 # networkx is imported lazily only if needed
 from trackml_reco.branchers.brancher import Brancher, MathBackend
+from trackml_reco.exceptions import SurfacePropagationError
+
+
+def _safe_max_1d(values: np.ndarray) -> float:
+    arr = np.asarray(values, dtype=np.float64).ravel()
+    if arr.size == 0:
+        return 0.0
+    m = float(arr[0])
+    for i in range(1, arr.size):
+        v = float(arr[i])
+        if v > m:
+            m = v
+    return m
 
 
 class HelixEKFACOBrancher(Brancher):
@@ -318,7 +331,7 @@ class HelixEKFACOBrancher(Brancher):
             Probabilities :math:`\mathbf{p}`. If the sum underflows to zero,
             returns a uniform distribution.
         """
-        m = np.max(logw)
+        m = _safe_max_1d(logw)
         ex = np.exp(logw - m)
         s = ex.sum()
         return ex / s if s > 0 else np.full_like(ex, 1.0 / len(ex))
@@ -399,7 +412,7 @@ class HelixEKFACOBrancher(Brancher):
             surf = self.layer_surfaces[layer]
             try:
                 dt = self._solve_dt_to_surface(state, surf, dt_init=1.0)
-            except Exception:
+            except SurfacePropagationError:
                 break
 
             # EKF predict

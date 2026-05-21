@@ -1,0 +1,5 @@
+check,passed,min_reconstructed_eig,error
+near_singular,True,1e-12,
+rank_deficient,True,9.99854559098927e-13,
+indefinite,True,5.448180725088108e-15,
+low_noise_brancher_run,True,,

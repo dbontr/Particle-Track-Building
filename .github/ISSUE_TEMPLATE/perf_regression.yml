@@ -1,0 +1,44 @@
+name: Performance Regression
+description: Report benchmark or runtime regressions
+title: "[Perf Regression]: "
+labels: [performance]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use this template when performance has regressed against LP5 baselines or established budgets.
+
+  - type: textarea
+    id: scenario
+    attributes:
+      label: Scenario
+      description: Which command, dataset, and brancher show the regression?
+      placeholder: |
+        make bench-check
+        brancher=sa
+        fixture=baseline_small
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected_vs_actual
+    attributes:
+      label: Expected vs Actual
+      description: Include before/after numbers and units.
+      placeholder: |
+        Expected: gating_topk_ms <= 0.12
+        Actual: gating_topk_ms = 0.21
+    validations:
+      required: true
+
+  - type: textarea
+    id: artifacts
+    attributes:
+      label: Benchmark Artifacts
+      description: Paste or attach relevant sections from benchmark_results.json / summary.
+
+  - type: textarea
+    id: suspected_change
+    attributes:
+      label: Suspected Change
+      description: Optional commit, PR, or module likely responsible.

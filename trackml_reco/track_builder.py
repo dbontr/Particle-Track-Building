@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import logging
+import sys
+import time
 from dataclasses import dataclass
 from enum import Enum
 from typing import Dict, List, Optional, Tuple, Type
@@ -9,7 +11,6 @@ import numpy as np
 import pandas as pd
 
 import trackml_reco.hit_pool as trk_hit_pool
-import trackml_reco.plotting as trk_plot
 from trackml_reco.branchers.brancher import Brancher
 
 logger = logging.getLogger(__name__)
@@ -17,14 +18,23 @@ logger = logging.getLogger(__name__)
 # Global switch for per-seed branch plotting via trk_plot.plot_branches(...)
 PLOT_BRANCHES = True
 
+
 class TrackStatus(Enum):
     """Lifecycle state of a track candidate."""
+
     ACTIVE = "active"
     COMPLETED = "completed"
     DEAD = "dead"
 
 
-@dataclass(slots=True)
+# Python 3.9 compatibility: dataclass(slots=...) is available in 3.10+.
+if sys.version_info >= (3, 10):
+    _track_candidate_dataclass = dataclass(slots=True)
+else:
+    _track_candidate_dataclass = dataclass
+
+
+@_track_candidate_dataclass
 class TrackCandidate:
     r"""
     Lightweight container for a single track hypothesis.
@@ -75,13 +85,14 @@ class TrackCandidate:
     --------
     TrackBuilder : Produces and manages :class:`TrackCandidate` objects.
     """
+
     id: int
     particle_id: int
-    trajectory: List[np.ndarray]   # list of (3,) points
-    hit_ids: List[int]             # consumed hits in same order (after seeds)
-    state: np.ndarray              # (7,)
-    covariance: np.ndarray         # (7,7)
-    score: float                   # accumulated chi^2
+    trajectory: List[np.ndarray]  # list of (3,) points
+    hit_ids: List[int]  # consumed hits in same order (after seeds)
+    state: np.ndarray  # (7,)
+    covariance: np.ndarray  # (7,7)
+    score: float  # accumulated chi^2
     status: TrackStatus
     parent_id: Optional[int] = None
     seed_row: Optional[pd.Series] = None
@@ -206,10 +217,18 @@ class TrackBuilder:
         hit_pool: trk_hit_pool.HitPool,
         brancher_cls: Type[Brancher],
         brancher_config: Dict | None = None,
+        per_seed_time_budget_s: float | None = None,
+        per_seed_branch_budget: int | None = None,
     ) -> None:
         self.hit_pool = hit_pool
         self.brancher_cls = brancher_cls
         self.brancher_config = dict(brancher_config or {})
+        self.per_seed_time_budget_s = (
+            None if per_seed_time_budget_s is None else float(per_seed_time_budget_s)
+        )
+        self.per_seed_branch_budget = (
+            None if per_seed_branch_budget is None else int(per_seed_branch_budget)
+        )
 
         # Builder state
         self.track_candidates_by_particle: Dict[int, Dict[int, TrackCandidate]] = {}
@@ -247,9 +266,86 @@ class TrackBuilder:
             return df
         out = df.copy()
         # Use float64 here to match numerical routines elsewhere
-        xy = out[["x", "y"]].to_numpy(dtype=np.float64, copy=False)
-        out["r"] = np.sqrt(xy[:, 0] ** 2 + xy[:, 1] ** 2)
+        x = out["x"].to_numpy(dtype=np.float64, copy=False)
+        y = out["y"].to_numpy(dtype=np.float64, copy=False)
+        out["r"] = np.sqrt(x * x + y * y)
         return out
+
+    @staticmethod
+    def _rank_and_count_by_particle(particle_ids: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+        """Return per-row (rank-within-particle, particle-count) arrays."""
+        pid = np.asarray(particle_ids, dtype=np.int64, order="C").ravel()
+        n = int(pid.size)
+        if n == 0:
+            empty = np.empty(0, dtype=np.int64)
+            return empty, empty
+
+        order = np.argsort(pid, kind="mergesort")
+        pid_sorted = pid[order]
+
+        starts = np.empty(n, dtype=bool)
+        starts[0] = True
+        if n > 1:
+            starts[1:] = pid_sorted[1:] != pid_sorted[:-1]
+        group_starts = np.flatnonzero(starts)
+
+        group_ends = np.empty(group_starts.size, dtype=np.int64)
+        if group_starts.size > 1:
+            group_ends[:-1] = group_starts[1:]
+        group_ends[-1] = n
+        group_sizes = group_ends - group_starts
+
+        idx = np.arange(n, dtype=np.int64)
+        ranks_sorted = idx - np.repeat(group_starts, group_sizes)
+        counts_sorted = np.repeat(group_sizes, group_sizes)
+
+        ranks = np.empty(n, dtype=np.int64)
+        counts = np.empty(n, dtype=np.int64)
+        ranks[order] = ranks_sorted
+        counts[order] = counts_sorted
+        return ranks, counts
+
+    @staticmethod
+    def _build_future_maps(
+        future: pd.DataFrame,
+    ) -> Tuple[Dict[int, List[Tuple[int, int]]], Dict[int, List[int]]]:
+        """Build per-particle future layer/id lists without DataFrame groupby."""
+        if future.empty:
+            return {}, {}
+
+        pid = future["particle_id"].to_numpy(dtype=np.int64, copy=False)
+        vol = future["volume_id"].to_numpy(dtype=np.int64, copy=False)
+        lay = future["layer_id"].to_numpy(dtype=np.int64, copy=False)
+        hit_ids = future["hit_id"].to_numpy(dtype=np.int64, copy=False)
+        n = int(pid.size)
+        if n == 0:
+            return {}, {}
+
+        order = np.argsort(pid, kind="mergesort")
+        pid_sorted = pid[order]
+        vol_sorted = vol[order]
+        lay_sorted = lay[order]
+        ids_sorted = hit_ids[order]
+
+        starts = np.empty(n, dtype=bool)
+        starts[0] = True
+        if n > 1:
+            starts[1:] = pid_sorted[1:] != pid_sorted[:-1]
+        group_starts = np.flatnonzero(starts)
+
+        group_ends = np.empty(group_starts.size, dtype=np.int64)
+        if group_starts.size > 1:
+            group_ends[:-1] = group_starts[1:]
+        group_ends[-1] = n
+
+        future_layers_map: Dict[int, List[Tuple[int, int]]] = {}
+        future_ids_map: Dict[int, List[int]] = {}
+        for a, b in zip(group_starts.tolist(), group_ends.tolist()):
+            pid_i = int(pid_sorted[a])
+            future_layers_map[pid_i] = list(zip(vol_sorted[a:b].tolist(), lay_sorted[a:b].tolist()))
+            future_ids_map[pid_i] = ids_sorted[a:b].tolist()
+
+        return future_layers_map, future_ids_map
 
     def build_seeds_from_truth(
         self,
@@ -306,39 +402,46 @@ class TrackBuilder:
             self.seeds_df = pd.DataFrame()
             return self.seeds_df
 
-        # Ensure r exists
-        th = self._ensure_r_column(th)
+        # Ensure r exists, then stable sort by radius for deterministic grouping.
+        th_sorted = self._ensure_r_column(th).sort_values("r", kind="mergesort")
 
-        # Stable sort by r (so cumcount is deterministic)
-        th_sorted = th.sort_values("r", kind="mergesort")
-
-        # Keep closest-in-radius hit per (pid, vol, layer)
+        # Keep only the closest-in-radius hit per (particle, volume, layer).
         dedup = th_sorted.drop_duplicates(
-            subset=["particle_id", "volume_id", "layer_id"], keep="first", ignore_index=True
-        )
+            subset=["particle_id", "volume_id", "layer_id"],
+            keep="first",
+            ignore_index=True,
+        ).copy()
+        if dedup.empty:
+            logger.warning("No deduplicated truth hits available for seed building.")
+            self.seeds_df = pd.DataFrame()
+            return self.seeds_df
 
-        # Rank within particle after sorting (0,1,2,...)
-        dedup = dedup.copy()  # CoW-safe: ensure we own the frame
-        ranks = dedup.groupby("particle_id", sort=False).cumcount().to_numpy(dtype=np.int64, copy=False)
-        dedup = dedup.assign(_rank=ranks)
+        # Deterministic rank within each particle: 0,1,2,... in radius order.
+        pid_vals = dedup["particle_id"].to_numpy(dtype=np.int64, copy=False)
+        ranks, counts = self._rank_and_count_by_particle(pid_vals)
+        dedup["_rank"] = ranks
 
-
-        # Split into seeds (first 3) and future (rest)
-        seeds = dedup.loc[dedup["_rank"] < 3].copy()     # copy: we may mutate xyz
-        future = dedup.loc[dedup["_rank"] >= 3].copy()
-
-        # Optionally limit to first N particles (by appearance after sort)
-        if max_seeds is not None:
-            keep_pids = (
-                seeds["particle_id"].drop_duplicates().iloc[: int(max_seeds)]
-            )
-            seeds = seeds[seeds["particle_id"].isin(keep_pids)]
-            future = future[future["particle_id"].isin(keep_pids)]
-
-        if seeds.empty:
+        # Keep only particles with >=3 distinct layer hits.
+        dedup = dedup.loc[counts >= 3].copy()
+        if dedup.empty:
             logger.warning("No seed groups with >=3 distinct layers.")
             self.seeds_df = pd.DataFrame()
             return self.seeds_df
+
+        # Split into seed triplets and future layers.
+        seeds = dedup.loc[dedup["_rank"] < 3].copy()
+        future = dedup.loc[dedup["_rank"] >= 3]
+
+        # Optionally limit to first N particles by deterministic appearance.
+        if max_seeds is not None:
+            keep_pids = (
+                seeds["particle_id"]
+                .drop_duplicates(ignore_index=True)
+                .iloc[: int(max_seeds)]
+                .to_numpy(dtype=np.int64, copy=False)
+            )
+            seeds = seeds.loc[seeds["particle_id"].isin(keep_pids)].copy()
+            future = future.loc[future["particle_id"].isin(keep_pids)].copy()
 
         # Optional jitter (dtype-safe; avoids CoW/chained warnings)
         cols = ("x", "y", "z")
@@ -352,44 +455,17 @@ class TrackBuilder:
             wants_f32 = any(seeds[c].dtype == np.float32 for c in cols)
             seeds.loc[:, cols] = xyz64.astype(np.float32 if wants_f32 else np.float64, copy=False)
 
-        # Precompute per-particle future layers and ids with fast tuple creation
-        # Use to_records(...).tolist() to get List[Tuple[int,int]] quickly
-        future_layers_map = {
-            pid: g[["volume_id", "layer_id"]]
-                .to_records(index=False)
-                .tolist()
-            for pid, g in future.groupby("particle_id", sort=False)
-        }
-        future_ids_map = {
-            pid: g["hit_id"].astype(np.int64, copy=False).tolist()
-            for pid, g in future.groupby("particle_id", sort=False)
-        }
+        # Precompute per-particle future layers and ids.
+        future_layers_map, future_ids_map = self._build_future_maps(future)
 
-        # Order seeds by (pid, _rank) and attach seed_point_index + future lists
+        # Order seeds and attach per-row metadata without per-particle frame copies.
         seeds.sort_values(["particle_id", "_rank"], kind="mergesort", inplace=True)
+        pid_vals = seeds["particle_id"].to_numpy(dtype=np.int64, copy=False)
+        seeds["seed_point_index"] = seeds["_rank"].astype(np.int64, copy=False)
+        seeds["future_layers"] = [future_layers_map.get(int(pid), []) for pid in pid_vals]
+        seeds["future_hit_ids"] = [future_ids_map.get(int(pid), []) for pid in pid_vals]
 
-        out_parts: list[pd.DataFrame] = []
-        for pid, grp in seeds.groupby("particle_id", sort=False):
-            if len(grp) < 3:
-                # Skip particles without 3 distinct seed hits
-                continue
-            g = grp.copy()
-            g["seed_point_index"] = g["_rank"].astype(np.int64, copy=False)
-            flist = future_layers_map.get(pid, [])
-            fidlist = future_ids_map.get(pid, [])
-            # Broadcast shared lists across the three seed rows
-            g["future_layers"] = [flist] * len(g)
-            g["future_hit_ids"] = [fidlist] * len(g)
-            out_parts.append(g)
-
-        if not out_parts:
-            logger.warning("No particles had at least 3 seed points.")
-            self.seeds_df = pd.DataFrame()
-            return self.seeds_df
-
-        self.seeds_df = pd.concat(out_parts, ignore_index=True)
-        if "_rank" in self.seeds_df.columns:
-            self.seeds_df.drop(columns=["_rank"], inplace=True)
+        self.seeds_df = seeds.drop(columns=["_rank"]).reset_index(drop=True)
 
         logger.info(
             "Built %d seed points from %d particles",
@@ -397,7 +473,6 @@ class TrackBuilder:
             self.seeds_df["particle_id"].nunique(),
         )
         return self.seeds_df
-
 
     def build_tracks_from_truth(
         self,
@@ -515,12 +590,28 @@ class TrackBuilder:
         t = np.linspace(0.0, 1.0, len(future_layers) + 3, dtype=np.float64)
 
         # Run brancher (plot_tree kept False for speed; plotting is handled elsewhere)
+        t0 = time.perf_counter()
         branches, _ = self.brancher.run(seed_points, future_layers, t, plot_tree=False)
+        elapsed_s = time.perf_counter() - t0
 
         pid = int(sg.iloc[0]["particle_id"])
         if not branches:
             logger.debug("No branches returned for PID=%s", pid)
             return
+
+        if self.per_seed_time_budget_s is not None and elapsed_s > self.per_seed_time_budget_s:
+            logger.info(
+                "PID=%s seed evaluation exceeded budget %.4fs (actual %.4fs); skipping seed",
+                pid,
+                self.per_seed_time_budget_s,
+                elapsed_s,
+            )
+            return
+
+        if self.per_seed_branch_budget is not None and self.per_seed_branch_budget > 0:
+            keep = int(self.per_seed_branch_budget)
+            if len(branches) > keep:
+                branches = sorted(branches, key=lambda b: float(b.get("score", np.inf)))[:keep]
 
         self._convert_branches_to_tracks(branches, pid, sg.iloc[0])
 
@@ -531,14 +622,21 @@ class TrackBuilder:
 
         # Optional quick visual (keeps logic isolated and cheap when disabled)
         if PLOT_BRANCHES:
-            trk_plot.plot_branches(
-                branches=self.get_track_candidates_by_particle(pid),
-                seed_points=seed_points,
-                future_layers=future_layers,
-                hits_df=self.hit_pool.hits,
-                truth_hits=self.hit_pool.pt_cut_hits,
-                particle_id=pid,
-            )
+            try:
+                import trackml_reco.plotting as trk_plot
+            except Exception:  # pragma: no cover
+                logger.warning(
+                    "Plotting unavailable: install plotting extras to enable branch plots."
+                )
+            else:
+                trk_plot.plot_branches(
+                    branches=self.get_track_candidates_by_particle(pid),
+                    seed_points=seed_points,
+                    future_layers=future_layers,
+                    hits_df=self.hit_pool.hits,
+                    truth_hits=self.hit_pool.pt_cut_hits,
+                    particle_id=pid,
+                )
 
     def _convert_branches_to_tracks(
         self,
@@ -584,11 +682,7 @@ class TrackBuilder:
             cov = np.asarray(br["cov"], dtype=np.float64, order="C")
             score = float(br["score"])
 
-            status = (
-                TrackStatus.COMPLETED
-                if len(traj) >= complete_len
-                else TrackStatus.ACTIVE
-            )
+            status = TrackStatus.COMPLETED if len(traj) >= complete_len else TrackStatus.ACTIVE
 
             tc = TrackCandidate(
                 id=track_id,
@@ -607,7 +701,9 @@ class TrackBuilder:
             if assigned != len(tc.hit_ids):
                 logger.debug(
                     "Track %d: only %d/%d hits assigned (some already reserved)",
-                    track_id, assigned, len(tc.hit_ids)
+                    track_id,
+                    assigned,
+                    len(tc.hit_ids),
                 )
 
             # Register
@@ -688,7 +784,9 @@ class TrackBuilder:
         if released != len(tc.hit_ids):
             logger.debug(
                 "Track %d: only %d/%d hits released (some may be shared/duplicate)",
-                track_id, released, len(tc.hit_ids)
+                track_id,
+                released,
+                len(tc.hit_ids),
             )
 
         # Remove from completed list if present
@@ -739,7 +837,9 @@ class TrackBuilder:
         \;\in\; [0,1].
         """
         active_tracks = sum(
-            1 for pm in self.track_candidates_by_particle.values() for t in pm.values()
+            1
+            for pm in self.track_candidates_by_particle.values()
+            for t in pm.values()
             if t.status is TrackStatus.ACTIVE
         )
         seeds_built = len(self.seeds_df)
@@ -815,7 +915,11 @@ class TrackBuilder:
         list[TrackCandidate]
             Candidates with ``status == TrackStatus.ACTIVE``.
         """
-        return [t for t in self.get_track_candidates_by_particle(particle_id) if t.status is TrackStatus.ACTIVE]
+        return [
+            t
+            for t in self.get_track_candidates_by_particle(particle_id)
+            if t.status is TrackStatus.ACTIVE
+        ]
 
     def get_completed_track_candidates_by_particle(self, particle_id: int) -> List[TrackCandidate]:
         r"""
@@ -831,7 +935,11 @@ class TrackBuilder:
         list[TrackCandidate]
             Candidates with ``status == TrackStatus.COMPLETED``.
         """
-        return [t for t in self.get_track_candidates_by_particle(particle_id) if t.status is TrackStatus.COMPLETED]
+        return [
+            t
+            for t in self.get_track_candidates_by_particle(particle_id)
+            if t.status is TrackStatus.COMPLETED
+        ]
 
     def get_all_particle_ids(self) -> List[int]:
         r"""
@@ -937,7 +1045,9 @@ class TrackBuilder:
             stats[int(pid)] = {
                 "tracks_kept": len(cands),
                 "best_score": (float(min(t.score for t in cands)) if cands else None),
-                "avg_length": (float(np.mean([len(t.trajectory) for t in cands])) if cands else 0.0),
+                "avg_length": (
+                    float(np.mean([len(t.trajectory) for t in cands])) if cands else 0.0
+                ),
             }
         return {
             "particles_with_tracks": len(stats),

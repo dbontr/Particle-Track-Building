@@ -1,10 +1,12 @@
 from __future__ import annotations
+import time
 import numpy as np
-from typing import Tuple
+from typing import Dict, Tuple
 
 # Optional Numba acceleration (safe fallback to NumPy)
 try:
     from numba import njit, prange  # type: ignore
+
     NUMBA_OK = True
 except Exception:  # pragma: no cover
     NUMBA_OK = False
@@ -16,7 +18,22 @@ __all__ = [
     "factor_S",
     "chi2_batch_factored",
     "kalman_gain_factored",
+    "warmup_numba_kernels",
+    "ensure_numba_warmup",
 ]
+
+
+def _safe_max_1d(values: np.ndarray) -> float:
+    """Return max(values) without ndarray reduction APIs."""
+    arr = np.asarray(values, dtype=np.float64).ravel()
+    if arr.size == 0:
+        raise ValueError("Cannot compute maximum of an empty array.")
+    m = float(arr[0])
+    for i in range(1, arr.size):
+        v = float(arr[i])
+        if v > m:
+            m = v
+    return m
 
 
 def _robust_cholesky_numpy(S: np.ndarray) -> np.ndarray:
@@ -61,7 +78,7 @@ def _robust_cholesky_numpy(S: np.ndarray) -> np.ndarray:
                 eps *= 10.0
         # last resort: use eigen floor
         w, V = np.linalg.eigh(S)
-        w = np.clip(w, w.max() * 1e-15, None)
+        w = np.clip(w, _safe_max_1d(w) * 1e-15, None)
         S_fix = (V * w) @ V.T
         return np.linalg.cholesky(S_fix)
 
@@ -133,8 +150,8 @@ def _chi2_batch_numpy(diff: np.ndarray, S: np.ndarray) -> np.ndarray:
     L = _robust_cholesky_numpy(np.asarray(S, dtype=np.float64, order="C"))
     # Solve L * Y = diff^T  -> Y = L^{-1} diff^T
     # Solve L^T * X = Y     -> X = S^{-1} diff^T
-    Y = np.linalg.solve(L, diff.T)          # (3, m)
-    X = np.linalg.solve(L.T, Y)             # (3, m)
+    Y = np.linalg.solve(L, diff.T)  # (3, m)
+    X = np.linalg.solve(L.T, Y)  # (3, m)
     # chi2_i = diff_i^T * x_i
     return np.einsum("ij,ij->i", diff, X.T, optimize=True)
 
@@ -206,11 +223,11 @@ def _kalman_gain_numpy(P_pred: np.ndarray, H: np.ndarray, S: np.ndarray) -> np.n
     S = np.asarray(S, dtype=np.float64, order="C")
 
     L = _robust_cholesky_numpy(S)
-    PHt = P_pred @ H.T                         # (7,3)
+    PHt = P_pred @ H.T  # (7,3)
     # Solve S * X^T = (PHt)^T  for X (7,3): two triangular solves on matrix RHS
-    Y = np.linalg.solve(L, PHt.T)              # (3,7)
-    X = np.linalg.solve(L.T, Y)                # (3,7)
-    return X.T                                 # (7,3)
+    Y = np.linalg.solve(L, PHt.T)  # (3,7)
+    X = np.linalg.solve(L.T, Y)  # (3,7)
+    return X.T  # (7,3)
 
 
 def _kalman_gain_factored_numpy(P_pred: np.ndarray, H: np.ndarray, L: np.ndarray) -> np.ndarray:
@@ -239,13 +256,14 @@ def _kalman_gain_factored_numpy(P_pred: np.ndarray, H: np.ndarray, L: np.ndarray
     H = np.asarray(H, dtype=np.float64, order="C")
     L = np.asarray(L, dtype=np.float64, order="C")
 
-    PHt = P_pred @ H.T                         # (7,3)
-    Y = np.linalg.solve(L, PHt.T)              # (3,7)
-    X = np.linalg.solve(L.T, Y)                # (3,7)
+    PHt = P_pred @ H.T  # (7,3)
+    Y = np.linalg.solve(L, PHt.T)  # (3,7)
+    X = np.linalg.solve(L.T, Y)  # (3,7)
     return X.T
 
 
 if NUMBA_OK:
+
     @njit(cache=True, fastmath=True, parallel=True)
     def _robust_cholesky_numba(S: np.ndarray) -> np.ndarray:
         r"""
@@ -279,7 +297,11 @@ if NUMBA_OK:
                 eps *= 10.0
         # crude SPD floor via eigen clamp (Numba supports eigh)
         w, V = np.linalg.eigh(S)
-        w = np.maximum(w, np.max(w) * 1e-15)
+        w_max = w[0]
+        for i in range(1, w.shape[0]):
+            if w[i] > w_max:
+                w_max = w[i]
+        w = np.maximum(w, w_max * 1e-15)
         S_fix = (V * w) @ V.T
         return np.linalg.cholesky(S_fix)
 
@@ -438,3 +460,61 @@ else:
         _kalman_gain_factored_numpy : Implementation details.
         """
         return _kalman_gain_factored_numpy(P_pred, H, L)
+
+
+_NUMBA_WARMED = False
+_NUMBA_WARMUP_STATS: Dict[str, float] = {}
+
+
+def warmup_numba_kernels(repetitions: int = 2) -> Dict[str, float]:
+    """
+    Trigger EKF kernel compilation/JIT and measure cold vs warm call cost.
+
+    Returns a small stats dictionary suitable for perf artifacts.
+    """
+    reps = max(1, int(repetitions))
+
+    diff = np.array(
+        [
+            [0.01, -0.02, 0.03],
+            [0.02, -0.01, 0.04],
+            [0.00, 0.01, -0.03],
+            [-0.01, 0.02, 0.01],
+        ],
+        dtype=np.float64,
+    )
+    S = np.eye(3, dtype=np.float64) * 0.05
+    P_pred = np.eye(7, dtype=np.float64) * 0.1
+    H = np.zeros((3, 7), dtype=np.float64)
+    H[0, 0] = 1.0
+    H[1, 1] = 1.0
+    H[2, 2] = 1.0
+
+    t0 = time.perf_counter()
+    _ = chi2_batch(diff, S)
+    _ = kalman_gain(P_pred, H, S)
+    cold_call_s = float(time.perf_counter() - t0)
+
+    t1 = time.perf_counter()
+    for _ in range(reps):
+        _ = chi2_batch(diff, S)
+        _ = kalman_gain(P_pred, H, S)
+    warm_total_s = float(time.perf_counter() - t1)
+    warm_call_s = warm_total_s / float(reps)
+
+    return {
+        "numba_enabled": float(bool(NUMBA_OK)),
+        "cold_call_s": cold_call_s,
+        "warm_call_s": warm_call_s,
+        "warmup_speedup": (cold_call_s / warm_call_s) if warm_call_s > 0 else 0.0,
+    }
+
+
+def ensure_numba_warmup() -> Dict[str, float]:
+    """Run kernel warmup once per process and return cached stats."""
+    global _NUMBA_WARMED, _NUMBA_WARMUP_STATS
+    if _NUMBA_WARMED:
+        return dict(_NUMBA_WARMUP_STATS)
+    _NUMBA_WARMUP_STATS = warmup_numba_kernels(repetitions=2)
+    _NUMBA_WARMED = True
+    return dict(_NUMBA_WARMUP_STATS)

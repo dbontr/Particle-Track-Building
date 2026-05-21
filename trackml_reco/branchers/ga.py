@@ -4,7 +4,20 @@ import networkx as nx
 from scipy.spatial import cKDTree
 
 from trackml_reco.branchers.brancher import Brancher
+from trackml_reco.exceptions import SurfacePropagationError
 from trackml_reco.ekf_kernels import chi2_batch, kalman_gain
+
+
+def _safe_min_1d(values: np.ndarray) -> float:
+    arr = np.asarray(values, dtype=np.float64).ravel()
+    if arr.size == 0:
+        raise ValueError("Cannot compute minimum of an empty array.")
+    m = float(arr[0])
+    for i in range(1, arr.size):
+        v = float(arr[i])
+        if v < m:
+            m = v
+    return m
 
 
 class HelixEKFGABrancher(Brancher):
@@ -141,7 +154,7 @@ class HelixEKFGABrancher(Brancher):
         try:
             any_layer = next(iter(trees))
             self._dtype = trees[any_layer][1].dtype
-        except Exception:
+        except (StopIteration, KeyError, TypeError, IndexError):
             self._dtype = np.float64
 
     def _build_shortlists(self,
@@ -196,7 +209,7 @@ class HelixEKFGABrancher(Brancher):
             depth_frac = (i + 1) / max(1, Ltot)
             try:
                 dt = self._solve_dt_to_surface(state, self.layer_surfaces[layer], dt_init=dt0)
-            except Exception:
+            except SurfacePropagationError:
                 short[layer] = {'pts': np.empty((0, 3), dtype=self._dtype),
                                 'ids': np.empty((0,), dtype=int)}
                 continue
@@ -421,7 +434,7 @@ class HelixEKFGABrancher(Brancher):
             surf = self.layer_surfaces[layer]
             try:
                 dt = self._solve_dt_to_surface(state, surf, dt_init=dt0)
-            except Exception:
+            except SurfacePropagationError:
                 break
 
             # Predict and build S
@@ -539,7 +552,7 @@ class HelixEKFGABrancher(Brancher):
             phenos[i] = ph
             fitness[i] = ph['score']
 
-        best_prev = float(np.min(fitness))
+        best_prev = _safe_min_1d(fitness)
         no_improve = 0
         n_elite = max(1, int(self.elite_frac * self.pop_size))
 
@@ -594,7 +607,7 @@ class HelixEKFGABrancher(Brancher):
             pop, phenos, fitness = new_pop, new_phenos, new_fitness
 
             # Early stopping
-            best_now = float(np.min(fitness))
+            best_now = _safe_min_1d(fitness)
             if best_now + 1e-9 < best_prev:
                 best_prev = best_now
                 no_improve = 0

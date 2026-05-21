@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Questions and discussion
+    url: https://github.com/dbont/Particle-Track-Building/discussions
+    about: Use Discussions for design proposals or open-ended questions.

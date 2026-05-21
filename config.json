@@ -1,4 +1,5 @@
 {
+  "config_version": 1,
   "ekf_config": {
     "layer_surfaces": null,
     "noise_std": 0.1,

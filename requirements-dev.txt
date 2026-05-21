@@ -1,0 +1,12 @@
+-r requirements.txt
+
+# Development & quality tooling
+pytest==8.3.5
+pytest-cov==5.0.0
+black==24.8.0
+mypy==1.11.2
+ruff==0.6.9
+pre-commit==4.0.1
+build==1.2.2.post1
+twine==6.1.0
+pip-audit==2.7.3

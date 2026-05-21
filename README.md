@@ -7,14 +7,21 @@ Fast, headless-safe TrackML reconstruction with a helical EKF core and a family 
 0. **Set Up Environment** (Python ≥ 3.9):
 
     ```bash
-    python -m venv .venv
+    python3 -m venv .venv
     source .venv/bin/activate
-    pip install -r requirements.txt
+    python -m pip install --upgrade pip
+    python -m pip install -e ".[dev]"
+    ```
+
+    Reproducible direct-dependency setup (pinned) is also available:
+
+    ```bash
+    python -m pip install -r requirements-dev.txt
     ```
 
 1. **Download Dataset**:
 
-     Obtain the TrackML Particle Identification dataset from the [Kaggle competition page](https://www.kaggle.com/competitions/trackml-particle-identification/rules) and place the desired event ``.zip`` files (e.g. ``train_1.zip``) in a known location. The reader accepts both zipped events and directories produced by unzipping.
+     Obtain the TrackML Particle Identification dataset from the [Kaggle competition page](https://www.kaggle.com/competitions/trackml-particle-identification/data) and place the desired event ``.zip`` files (e.g. ``train_1.zip``) in a known location. The reader accepts both zipped events and directories produced by unzipping.
 
 2. **Run Reconstruction**:
 
@@ -24,9 +31,98 @@ Fast, headless-safe TrackML reconstruction with a helical EKF core and a family 
 
      Replace ``ekf`` with any brancher key (``astar``, ``aco``, ``pso``, ``sa``,``ga``, ``hungarian``). Add ``--parallel`` to enable the collaborative track builder and ``--config`` to use a custom JSON configuration. Run ``python -m trackml_reco.main -h`` for the full list of options.
 
-3. **Visualize**: plotting is enabled by default; add ``--no-plot`` to disable or ``--extra-plots`` for additional views of hits, seeds, and the branching tree.
+3. **Visualize**: install plotting extras when you need figures:
+
+    ```bash
+    python -m pip install -e ".[plot]"
+    ```
+
+    Then use ``--plot`` or ``--extra-plots``.
 
 _Tip:_ Tune `noise_std`, `num_branches`, and gating thresholds (`gate_*`) in `config.json` to your detector geometry and occupancy.
+
+### Development workflow
+
+Core maintenance commands are provided via `Makefile`:
+
+```bash
+make check        # lint + typecheck + tests
+make format       # apply Black formatting
+make format-check # validate formatting only
+make validate     # LP4 scientific validation suite + artifacts
+make bench-quick  # LP5 quick benchmark harness + artifacts
+make bench-check  # LP5 quick benchmark + strict threshold gate
+make profile-hotspots # LP5 CPU/time/memory hotspot profiles
+```
+
+`typecheck` currently runs an incremental baseline over `tests/` and is intended to expand to full `trackml_reco/` coverage in later passes.
+`format`/`format-check` are scoped to actively maintained LP1/LP2 surfaces to avoid full-repo churn-only reformatting.
+
+Install and run pre-commit hooks:
+
+```bash
+pre-commit install
+pre-commit run --all-files
+```
+
+### Reproducibility commands (LP4/LP5/LP6)
+
+Exact quality and performance gates:
+
+```bash
+make validate      # LP4 validation suite + strict envelope checks
+make bench-check   # LP5 benchmark budgets (quick + strict)
+make package-check # wheel/sdist build + twine metadata check
+make docs          # mkdocs + API reference generation
+make audit         # dependency vulnerability scan (pip-audit)
+```
+
+Detailed workflow, artifact expectations, and provenance capture are documented in [docs/reproducibility.md](docs/reproducibility.md).
+
+### Versioning and releases
+
+- This project follows **Semantic Versioning**.
+- Changes are tracked in [CHANGELOG.md](CHANGELOG.md) using Keep a Changelog format.
+- Pinned direct dependencies are maintained in `requirements*.txt`.
+- Release sign-off criteria and tag workflow are in [docs/release-checklist.md](docs/release-checklist.md).
+
+### Governance and contribution standards
+
+- Contributor workflow: [CONTRIBUTING.md](CONTRIBUTING.md)
+- Community standards: [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)
+- System design overview: [docs/architecture.md](docs/architecture.md)
+- Config schema versioning and migration notes: [docs/config-migrations.md](docs/config-migrations.md)
+- Public API docs: [docs/api-reference.md](docs/api-reference.md)
+
+### Logging policy
+
+Logging conventions are documented in [docs/logging-policy.md](docs/logging-policy.md).
+
+### Accuracy validation
+
+LP4 validation assumptions, known failure modes, and reproducible artifact outputs are documented in [docs/accuracy.md](docs/accuracy.md).
+
+### Performance benchmarking
+
+LP5 benchmark harness, thresholds, profiling commands, and before/after results are documented in [docs/performance.md](docs/performance.md).
+
+### LP2 architecture
+
+- `trackml_reco.main` and `trackml_reco.optimize` are compatibility facades.
+- Canonical modules now live in:
+  - `trackml_reco.app.*` (CLI parsing, orchestration, reporting)
+  - `trackml_reco.config.*` (typed config models + normalization)
+  - `trackml_reco.optimization.*` (optimizer core/schema/progress/plotting APIs)
+  - `trackml_reco.branchers.base|ekf_math|gating|geometry` (decomposed brancher core)
+
+### Config key normalization
+
+LP2 accepts both legacy and canonical brancher config layouts:
+
+- Legacy keys: `ekf_config`, `ekfastar_config`, ...
+- Canonical keys: `{"branchers": {"ekf": {...}, "astar": {...}, ...}}`
+
+The loader normalizes both forms internally to brancher keys (`ekf`, `astar`, `aco`, `pso`, `sa`, `ga`, `hungarian`).
 
 ### Command-line parameters
 

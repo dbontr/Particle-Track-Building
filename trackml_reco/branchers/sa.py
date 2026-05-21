@@ -8,6 +8,19 @@ from scipy.stats import chi2 as _chi2
 import networkx as nx
 
 from trackml_reco.branchers.brancher import Brancher
+from trackml_reco.exceptions import SurfacePropagationError
+
+
+def _safe_min_1d(values: np.ndarray) -> float:
+    arr = np.asarray(values, dtype=np.float64).ravel()
+    if arr.size == 0:
+        raise ValueError("Cannot compute minimum of an empty array.")
+    m = float(arr[0])
+    for i in range(1, arr.size):
+        v = float(arr[i])
+        if v < m:
+            m = v
+    return m
 
 
 class HelixEKFSABrancher(Brancher):
@@ -375,7 +388,7 @@ class HelixEKFSABrancher(Brancher):
             # predict to surface (fused)
             try:
                 dt = self._solve_dt_to_surface(state, self.layer_surfaces[layer], dt_init=dt0)
-            except Exception:
+            except SurfacePropagationError:
                 break
             x_pred, P_pred, S, H = self._ekf_predict(state, cov, float(dt))
 
@@ -482,7 +495,7 @@ class HelixEKFSABrancher(Brancher):
             layer = layers[i]
             try:
                 dt = self._solve_dt_to_surface(state, self.layer_surfaces[layer])
-            except Exception:
+            except SurfacePropagationError:
                 break
             x_pred, P_pred, S, H = self._ekf_predict(state, cov, float(dt))
 
@@ -652,7 +665,7 @@ class HelixEKFSABrancher(Brancher):
             layer_k = layers[k]
             try:
                 dt = self._solve_dt_to_surface(st, self.layer_surfaces[layer_k])
-            except Exception:
+            except SurfacePropagationError:
                 # failed propagation — cool and continue
                 T *= cool
                 continue
@@ -696,7 +709,7 @@ class HelixEKFSABrancher(Brancher):
                 cand_hits.append((hid, z))
 
             s = np.asarray(cand_scores, dtype=float)
-            m = float(s.min())
+            m = _safe_min_1d(s)
             probs = np.exp(-(s - m) / max(1e-9, T))
             probs /= probs.sum()
             pick = int(rng.choice(len(cand_hits), p=probs))

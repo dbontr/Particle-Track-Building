@@ -1,0 +1,4 @@
+-r requirements.txt
+
+# Optional plotting stack
+matplotlib==3.8.4

@@ -5,6 +5,19 @@ from scipy.stats import chi2 as _chi2
 import networkx as nx
 
 from trackml_reco.branchers.brancher import Brancher
+from trackml_reco.exceptions import SurfacePropagationError
+
+
+def _safe_min_1d(values: np.ndarray) -> float:
+    arr = np.asarray(values, dtype=np.float64).ravel()
+    if arr.size == 0:
+        raise ValueError("Cannot compute minimum of an empty array.")
+    m = float(arr[0])
+    for i in range(1, arr.size):
+        v = float(arr[i])
+        if v < m:
+            m = v
+    return m
 
 
 class HelixEKFPSOBrancher(Brancher):
@@ -218,7 +231,7 @@ class HelixEKFPSOBrancher(Brancher):
         try:
             any_layer = next(iter(trees))
             self._dtype = trees[any_layer][1].dtype
-        except Exception:
+        except (StopIteration, KeyError, TypeError, IndexError):
             self._dtype = np.float64
 
         # RNG via base helper so users can reseed with set_rng(...)
@@ -368,7 +381,7 @@ class HelixEKFPSOBrancher(Brancher):
             # predict to the surface
             try:
                 dt = self._solve_dt_to_surface(state, self.layer_surfaces[layer], dt_init=dt0)
-            except Exception:
+            except SurfacePropagationError:
                 break
 
             x_pred, P_pred, S, _Hcached = self._ekf_predict(state, cov, float(dt))
@@ -410,7 +423,7 @@ class HelixEKFPSOBrancher(Brancher):
                     inv /= inv.sum()
 
                     # annealed Boltzmann term (near-tie smoother)
-                    s = chi2 - chi2.min()
+                    s = chi2 - _safe_min_1d(chi2)
                     probs = np.exp(-s / max(1e-9, self._temp_now))
                     probs /= probs.sum()
 

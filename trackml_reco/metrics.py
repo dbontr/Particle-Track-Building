@@ -4,6 +4,35 @@ from typing import Dict, Iterable, Mapping, Optional, Sequence, Tuple, List
 import numpy as np
 from scipy.spatial import cKDTree
 
+try:
+    from numba import njit  # type: ignore
+
+    _NUMBA_OK = True
+except Exception:  # pragma: no cover
+    _NUMBA_OK = False
+
+
+if _NUMBA_OK:
+
+    @njit(cache=True, fastmath=True)
+    def _greedy_tp_sorted_numba(
+        dists_sorted: np.ndarray,
+        idxs_sorted: np.ndarray,
+        n_true: int,
+        tol: float,
+    ) -> int:
+        matched = np.zeros(n_true, dtype=np.uint8)
+        tp = 0
+        for i in range(dists_sorted.shape[0]):
+            dist = dists_sorted[i]
+            idx = int(idxs_sorted[i])
+            if (not np.isfinite(dist)) or dist > tol or idx < 0 or idx >= n_true:
+                break
+            if matched[idx] == 0:
+                matched[idx] = 1
+                tp += 1
+        return tp
+
 
 def _as_xyz(a: np.ndarray | Sequence[Sequence[float]] | None) -> np.ndarray:
     r"""
@@ -64,7 +93,16 @@ def _pairwise_min_dists_small(A: np.ndarray, B: np.ndarray) -> np.ndarray:
         return np.full((len(A),), np.inf, dtype=np.float64)
     diff = A[:, None, :] - B[None, :, :]
     d2 = np.einsum("ijk,ijk->ij", diff, diff, optimize=True)
-    return np.sqrt(d2.min(axis=1))
+    mins = np.empty((d2.shape[0],), dtype=np.float64)
+    for i in range(d2.shape[0]):
+        row = d2[i]
+        m = float(row[0])
+        for j in range(1, row.shape[0]):
+            v = float(row[j])
+            if v < m:
+                m = v
+        mins[i] = m
+    return np.sqrt(mins)
 
 
 def _nn_dists(
@@ -189,11 +227,17 @@ def _greedy_tp(
     dists, idxs = tree_T.query(P, k=1, distance_upper_bound=tol, **kwargs)
 
     order = np.argsort(dists)
+    dists_sorted = np.asarray(dists[order], dtype=np.float64, order="C")
+    idxs_sorted = np.asarray(idxs[order], dtype=np.int64, order="C")
+
+    if _NUMBA_OK:
+        return int(_greedy_tp_sorted_numba(dists_sorted, idxs_sorted, int(n_true), float(tol)))
+
     matched = np.zeros(n_true, dtype=bool)
     tp = 0
-    for i in order:
-        dist = dists[i]
-        idx = idxs[i]
+    for i in range(dists_sorted.shape[0]):
+        dist = dists_sorted[i]
+        idx = idxs_sorted[i]
         if not np.isfinite(dist) or dist > tol or idx >= n_true:
             break
         if not matched[idx]:
@@ -368,7 +412,9 @@ def unpack(metrics: Mapping[str, float], *keys: str) -> Tuple[float, ...]:
     return tuple(float(metrics.get(k, np.nan)) for k in keys)
 
 
-def compute_metrics_compat(xs: np.ndarray, true_points: np.ndarray, tol: float = 0.005) -> Tuple[float, float]:
+def compute_metrics_compat(
+    xs: np.ndarray, true_points: np.ndarray, tol: float = 0.005
+) -> Tuple[float, float]:
     r"""
     Backwards-compatible interface returning ``(mse, pct_recovered)``.
 
@@ -421,7 +467,9 @@ def branch_mse(branch: Mapping, true_xyz: np.ndarray) -> float:
     return compute_metrics(traj, _as_xyz(true_xyz), names=("mse",))["mse"]
 
 
-def branch_hit_stats(branch: Mapping, true_xyz: np.ndarray, threshold: float = 1.0) -> Tuple[float, int]:
+def branch_hit_stats(
+    branch: Mapping, true_xyz: np.ndarray, threshold: float = 1.0
+) -> Tuple[float, int]:
     r"""
     Recall (%) and misses (FN) for a branch versus ground truth.
 

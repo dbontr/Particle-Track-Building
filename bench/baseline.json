@@ -1,0 +1,15 @@
+{
+  "gating_topk_ms": 0.1402033125,
+  "seed_build_ms": 105.44126875,
+  "metrics_ms": 0.448631805,
+  "branch_ms": {
+    "ekf": 5.4326168,
+    "astar": 3.5279416,
+    "aco": 14.7265,
+    "pso": 28.5001,
+    "sa": 6.0574666,
+    "ga": 37.1807,
+    "hungarian": 1.1587
+  },
+  "parallel_contention_ms": 0.920792
+}

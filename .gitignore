@@ -6,6 +6,8 @@ train_4.zip
 train_5.zip
 train_sample.zip
 test/
+.DS_Store
+.pre-commit-cache/
 
 # Byte-compiled / optimized / DLL files
 __pycache__/
@@ -178,6 +180,10 @@ cython_debug/
 
 # Ruff stuff:
 .ruff_cache/
+
+# Benchmark / profiling artifacts
+bench/artifacts/*
+!bench/artifacts/.gitkeep
 
 # PyPI configuration file
 .pypirc

@@ -1,0 +1,38 @@
+name: Feature Request
+description: Propose a new capability or improvement
+title: "[Feature]: "
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem Statement
+      description: What user or developer problem should this solve?
+      placeholder: Describe the current limitation.
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Solution
+      description: Describe the desired behavior and interface.
+      placeholder: Explain inputs, outputs, and expected workflow.
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives Considered
+      description: What alternatives were evaluated and why are they insufficient?
+
+  - type: checkboxes
+    id: impact
+    attributes:
+      label: Impact Area
+      options:
+        - label: Tracking correctness / physics metrics
+        - label: Runtime / scalability
+        - label: CLI / UX
+        - label: Documentation / developer tooling

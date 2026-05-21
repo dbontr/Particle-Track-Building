@@ -1,12 +1,8 @@
-# trackml library from GitHub
-trackml @ git+https://github.com/LAL/trackml-library.git@master
-
-# Runtime dependencies
-numpy
-numba
-pandas
-matplotlib
-scipy
-networkx
-orjson
-scikit-optimize
+# Runtime dependencies (pinned direct deps for reproducible setup)
+trackml @ git+https://github.com/LAL/trackml-library.git@53a165e15a2c885f54c2bef1bd1ed53db6ed9648
+numpy==1.26.4
+numba==0.59.1
+pandas==2.2.2
+scipy==1.13.1
+networkx==3.2.1
+scikit-optimize==0.10.2
